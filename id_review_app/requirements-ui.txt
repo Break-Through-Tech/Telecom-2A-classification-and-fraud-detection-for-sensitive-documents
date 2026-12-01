@@ -1,0 +1,4 @@
+# Install in the SAME virtual environment used for training.
+# Existing numpy/pandas/scikit-learn/lightgbm/xgboost/opencv-python/scikit-image
+# versions should be retained. The UI adds only Streamlit.
+streamlit>=1.40,<2
