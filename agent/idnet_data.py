@@ -25,7 +25,7 @@ DATA_DIR = ROOT / "idnet_sample"
 CLASS_DIRS = {"augmented_real": 0, "real": 0, "fake": 1}
 RAW_MAP = ROOT / "agent" / "raw_to_augmented.json"  # raw original path -> file stem of its augmented twin
 DOC_TYPES = ["passport", "drivers_license", "national_id"]
-CNN_HW = (448, 640)  # (height, width) the CNN sees; the tampered patches are tiny, so keep resolution high
+CNN_HW = (384, 544)  # (height, width) the CNN sees; the tampered patches are tiny, so keep resolution high
 SEED = 42
 TEST_FOLDS = 5  # hold out 1 of 5 grouped folds (20%) for testing
 

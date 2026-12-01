@@ -70,8 +70,8 @@ def evaluate(model, loader, dev):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--epochs", type=int, default=10)
-    ap.add_argument("--bs", type=int, default=8)
+    ap.add_argument("--epochs", type=int, default=8)
+    ap.add_argument("--bs", type=int, default=4)
     ap.add_argument("--lr", type=float, default=1e-4)
     ap.add_argument("--name", default="idnet_r50")
     args = ap.parse_args()
@@ -83,17 +83,34 @@ def main():
 
     torch.manual_seed(D.SEED)
     model = MultiTaskResNet().to(dev)
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+    for m in (model.backbone.conv1, model.backbone.bn1, model.backbone.layer1):  # frozen: saves memory and time
+        for prm in m.parameters():
+            prm.requires_grad = False
+    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=args.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, args.epochs)
     bce, ce = nn.BCEWithLogitsLoss(), nn.CrossEntropyLoss()
     mk = lambda idx, train: torch.utils.data.DataLoader(  # noqa: E731
         Docs([paths[i] for i in idx], fake[idx], dtype[idx], train), batch_size=args.bs, shuffle=train)
     train_dl, test_dl = mk(tr, True), mk(te, False)
 
-    for ep in range(args.epochs):
+    ckpt = HERE / f"{args.name}.ckpt"  # saved every epoch so a crash or OS kill can resume instead of restarting
+    start = 0
+    if ckpt.exists():
+        c = torch.load(ckpt, map_location="cpu")
+        model.load_state_dict(c["model"])
+        model.to(dev)
+        opt.load_state_dict(c["opt"])
+        sched.load_state_dict(c["sched"])
+        start = c["epoch"]
+        print(f"resumed from epoch {start}", flush=True)
+
+    for ep in range(start, args.epochs):
         model.train()
+        for m in model.modules():  # a batch of 4 is too small to estimate batch-norm statistics: keep the pretrained ones
+            if isinstance(m, nn.BatchNorm2d):
+                m.eval()
         tot, t0 = 0.0, time.time()
-        for x, yf, yd in train_dl:
+        for step, (x, yf, yd) in enumerate(train_dl):
             x, yf, yd = x.to(dev), yf.float().to(dev), yd.to(dev)
             opt.zero_grad()
             fl, dl = model(x)
@@ -101,10 +118,13 @@ def main():
             loss.backward()
             opt.step()
             tot += loss.item() * len(x)
+            if dev.type == "mps" and step % 10 == 0:
+                torch.mps.empty_cache()  # keeps unified memory from creeping into swap
         sched.step()
         pf, _ = evaluate(model, test_dl, dev)
         print(f"  epoch {ep + 1}/{args.epochs} loss {tot / len(tr):.4f}  test auc {roc_auc_score(fake[te], pf):.3f}  "
               f"({time.time() - t0:.0f}s)", flush=True)
+        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "epoch": ep + 1}, ckpt)
 
     pf, pdoc = evaluate(model, test_dl, dev)
     pred = (pf >= 0.5).astype(int)
@@ -126,6 +146,7 @@ def main():
     np.savez(HERE / f"{args.name}_probs.npz", probs=pf, labels=y, paths=np.array([paths[i] for i in te]))
     torch.save({"state_dict": model.cpu().state_dict(), "doc_types": D.DOC_TYPES, "hw": D.CNN_HW},
                HERE / f"{args.name}.pt")
+    ckpt.unlink(missing_ok=True)
     print(f"saved {HERE / args.name}.pt")
 
 

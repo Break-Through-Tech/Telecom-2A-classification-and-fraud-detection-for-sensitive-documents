@@ -9,3 +9,4 @@ agent/uploads/
 agent/runs/
 agent/workspaces/
 agent/models/
+deep learning algorithms/*.ckpt
