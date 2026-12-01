@@ -1,17 +1,15 @@
 """
-Scores documents with every classical model defined in the team's train-classifier.py
-(generate-fake-test branch), so they can be compared with the CNN.
+LightGBM fraud classifier (the one classical model we keep next to the ResNet50 CNN).
 
-train_all(run_id): fits each model on the development rows of a pipeline run's feature CSV, scores
-it on that run's reserved test split, and saves the fitted models to agent/models/classical/.
-score_image(path): extracts the same 295 'team' features from one image and asks every model.
+train(): extracts the team's 295 forensic features (extract-features-2B.py) from the FULL-SIZE color images in
+idnet_sample/ (augmented_real vs fake, 600 + 600), trains LightGBM on the same grouped 80% split the
+CNN uses, scores the other 20%, and saves the model plus metrics to agent/models/classical/.
+score_images(paths): features straight from the uploaded image at its own resolution (no resizing, since
+the features are built for full-resolution color) -> LightGBM. Images smaller than 256 px are rejected.
 
-These models learn the pipeline's synthetic tamper types (rotation, blur, copy-move, splice, text),
-NOT IDNet's real forgeries that the CNN was trained on, so they can disagree with the CNN.
-
-PyTorch and XGBoost/LightGBM each ship their own OpenMP runtime and crash if loaded into one process on
-macOS, so train_all() and score_images() run the work in a separate Python process (this module's
-__main__) and never import xgboost/lightgbm in the caller.
+PyTorch and LightGBM each ship their own OpenMP runtime and crash if loaded into one process on macOS, so
+train() and score_images() run in a separate Python process (this module's __main__) and the caller never
+imports lightgbm.
 """
 
 import importlib.util
@@ -19,18 +17,23 @@ import json
 import subprocess
 import sys
 import time
+from multiprocessing import Pool
 from pathlib import Path
 
 import cv2
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score, roc_auc_score
+from sklearn.metrics import (accuracy_score, confusion_matrix, f1_score, precision_score, recall_score,
+                             roc_auc_score)
 
 ROOT = Path(__file__).resolve().parent.parent
 MODEL_DIR = ROOT / "agent" / "models" / "classical"
 META_PATH = MODEL_DIR / "metadata.json"
-WORKSPACES = ROOT / "agent" / "workspaces"
+MODEL_FILE = MODEL_DIR / "lightgbm.joblib"
+FEATURES_CACHE = MODEL_DIR / "idnet_features_fullres.csv"
+NAME = "LightGBM"
+MIN_SIDE = 500  # the training documents are 1013x638 and larger
 
 _mods = {}
 
@@ -47,82 +50,71 @@ def _load(script, name):
     return _mods[name]
 
 
-def _slug(name):
-    return "".join(c.lower() if c.isalnum() else "_" for c in name).strip("_")
-
-
-def _latest_features():
-    runs = sorted(p for p in WORKSPACES.glob("*/idnet_features.csv")) if WORKSPACES.exists() else []
-    return runs[-1] if runs else None
-
-
 def is_trained():
-    return META_PATH.exists()
+    return META_PATH.exists() and MODEL_FILE.exists()
 
 
 def metadata():
-    return json.loads(META_PATH.read_text()) if META_PATH.exists() else None
+    return json.loads(META_PATH.read_text()) if is_trained() else None
 
 
-def _train_all_impl(features_path=None):
-    """Fit all models on development rows, evaluate on the reserved test rows, save everything."""
-    features_path = Path(features_path) if features_path else _latest_features()
-    if features_path is None or not features_path.exists():
-        raise FileNotFoundError("no feature file yet: run the data pipeline first (generate -> features)")
-    tc = _load("train-classifier.py", "team_train")
-    X, y, meta = tc.load_features("all", str(features_path))
-    dev = meta["split"].eq("development")
-    test = meta["split"].eq("test")
+def _features_for(path):
+    """The team's 295 features from the full-resolution color image, as extract-features-2B.py is designed to run."""
+    color = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    if color is None:
+        raise ValueError("unreadable image")
+    return _load("extract-features-2B.py", "team_features").extract_team_features(color)
+
+
+def _train_impl():
+    from lightgbm import LGBMClassifier
+    from agent import idnet_data as D
+    paths, fake, dtype, groups = D.load_samples()
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
-    results = {}
-    for name, model in tc.build_models().items():
-        t0 = time.time()
-        model.fit(X.loc[dev], y.loc[dev])
-        pred = model.predict(X.loc[test])
-        try:
-            scores = tc.get_decision_scores(model, X.loc[test])
-            auc = float(roc_auc_score(y.loc[test], scores))
-        except Exception:
-            auc = None
-        results[name] = {
-            "file": f"{_slug(name)}.joblib",
-            "test_accuracy": round(float(accuracy_score(y.loc[test], pred)), 3),
-            "test_precision": round(float(precision_score(y.loc[test], pred, zero_division=0)), 3),
-            "test_recall": round(float(recall_score(y.loc[test], pred, zero_division=0)), 3),
-            "test_f1": round(float(f1_score(y.loc[test], pred, zero_division=0)), 3),
-            "test_roc_auc": None if auc is None else round(auc, 3),
-            "has_probability": hasattr(model, "predict_proba"),
-            "fit_seconds": round(time.time() - t0, 1),
-        }
-        joblib.dump(model, MODEL_DIR / results[name]["file"])
-    info = {"trained_at": time.strftime("%Y-%m-%d %H:%M:%S"), "features_file": str(features_path),
-            "feature_columns": list(X.columns), "n_train": int(dev.sum()), "n_test": int(test.sum()),
-            "fake_types": sorted(meta.loc[meta["label"].astype(str).str.lower().eq("fake"), "tamper_type"].unique()),
-            "models": results}
+    if FEATURES_CACHE.exists() and len(pd.read_csv(FEATURES_CACHE, usecols=[0])) == len(paths):
+        X = pd.read_csv(FEATURES_CACHE)
+    else:
+        with Pool(4) as pool:
+            X = pd.DataFrame(pool.map(_features_for, paths, chunksize=10))
+        X.to_csv(FEATURES_CACHE, index=False)
+    tr, te = D.split_indices(fake, dtype, groups)
+    t0 = time.time()
+    model = LGBMClassifier(n_estimators=300, random_state=D.SEED, verbosity=-1)
+    model.fit(X.iloc[tr], fake[tr])
+    prob = model.predict_proba(X.iloc[te])[:, 1]
+    pred = (prob >= 0.5).astype(int)
+    y, td = fake[te], dtype[te]
+    info = {
+        "model": NAME, "trained_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "n_train": int(len(tr)), "n_test": int(len(te)), "feature_columns": list(X.columns),
+        "accuracy": round(float(accuracy_score(y, pred)), 4),
+        "precision": round(float(precision_score(y, pred, zero_division=0)), 4),
+        "recall": round(float(recall_score(y, pred)), 4), "f1": round(float(f1_score(y, pred)), 4),
+        "roc_auc": round(float(roc_auc_score(y, prob)), 4),
+        "confusion_matrix [[TN,FP],[FN,TP]]": confusion_matrix(y, pred).tolist(),
+        "accuracy_by_document_type": {t: round(float((pred[td == i] == y[td == i]).mean()), 4)
+                                      for i, t in enumerate(D.DOC_TYPES)},
+        "fit_seconds": round(time.time() - t0, 1),
+    }
+    joblib.dump(model, MODEL_FILE)
     META_PATH.write_text(json.dumps(info, indent=1))
-    return info
+    return {k: v for k, v in info.items() if k != "feature_columns"}
 
 
 def _score_impl(path):
-    """Return {model name: {label, fake_probability or None}} for one image, or {'error': ...}."""
     info = metadata()
     if info is None:
-        return {"error": "classical models are not trained yet (Models tab -> Train)"}
+        return {"error": "LightGBM is not trained yet (Models tab -> Train LightGBM)"}
+    img = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    if img is not None and min(img.shape[:2]) < MIN_SIDE:
+        return {"error": f"image is {img.shape[1]}x{img.shape[0]}; LightGBM needs a full-size scan "
+                         f"(shorter side of at least {MIN_SIDE} px), its features break on downscaled images"}
     try:
-        color = cv2.imread(str(path), cv2.IMREAD_COLOR)
-        if color is None:
-            raise ValueError("unreadable image")
-        feats = _load("extract-features-2B.py", "team_features").extract_team_features(color)
-        row = pd.DataFrame([feats])[info["feature_columns"]]
+        row = pd.DataFrame([_features_for(path)])[info["feature_columns"]]
     except Exception as e:
         return {"error": f"{type(e).__name__}: {e}"}
-    out = {}
-    for name, m in info["models"].items():
-        model = joblib.load(MODEL_DIR / m["file"])
-        label = "fake" if int(model.predict(row)[0]) == 1 else "genuine"
-        prob = float(model.predict_proba(row)[0, 1]) if m["has_probability"] else None
-        out[name] = {"label": label, "fake_probability": None if prob is None else round(prob, 3)}
-    return out
+    prob = float(joblib.load(MODEL_FILE).predict_proba(row)[0, 1])
+    return {NAME: {"label": "fake" if prob >= 0.5 else "genuine", "fake_probability": round(prob, 3)}}
 
 
 # ---- public API: run the work in a clean subprocess -------------------------------------------
@@ -136,29 +128,23 @@ def _worker(*args, timeout=1800):
     for line in reversed(proc.stdout.splitlines()):
         if line.startswith(_MARK):
             return json.loads(line[len(_MARK):])
-    raise RuntimeError(f"classical worker failed (exit {proc.returncode}): {proc.stderr.strip()[-600:]}")
+    raise RuntimeError(f"LightGBM worker failed (exit {proc.returncode}): {proc.stderr.strip()[-600:]}")
 
 
-def train_all(features_path=None):
-    return _worker("train", *( [features_path] if features_path else [] ))
+def train():
+    return _worker("train")
 
 
 def score_images(paths):
-    """{path: {model: {label, fake_probability}} or {'error': ...}} for many images in one subprocess call."""
+    """{path: {'LightGBM': {label, fake_probability}} or {'error': ...}} for many images in one subprocess call."""
     return _worker("score", *paths) if paths else {}
 
 
 def score_image(path):
-    info = metadata()
-    if info is None:
-        return {"error": "classical models are not trained yet (Models tab -> Train)"}
     return score_images([str(path)])[str(path)]
 
 
 if __name__ == "__main__":
     cmd, rest = sys.argv[1], sys.argv[2:]
-    if cmd == "train":
-        result = _train_all_impl(rest[0] if rest else None)
-    else:
-        result = {p: _score_impl(p) for p in rest}
+    result = _train_impl() if cmd == "train" else {p: _score_impl(p) for p in rest}
     print(_MARK + json.dumps(result))

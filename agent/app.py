@@ -28,12 +28,14 @@ with st.sidebar:
     st.write(f"weights: `{Path(tools.DEFAULT_WEIGHTS).name}`" +
              ("" if Path(tools.DEFAULT_WEIGHTS).exists() else "  — **missing**"))
     st.write(f"approve below {tools.APPROVE_BELOW}, reject above {tools.REJECT_ABOVE}, otherwise manual review")
-    st.caption("Trained on 75 genuine + 75 forged Greek passports only. Other document types or countries are out of scope.")
+    st.caption("ResNet50 trained on 1,440 passport, driver's license and national ID images (idnet_sample). "
+               "It also names the document type.")
 
 
 def show_results(results):
     df = pd.DataFrame([{
         "file": Path(r["file"]).name,
+        "document type": r.get("document_type", ""),
         "decision": ICON[r["decision"]],
         "fake probability": r.get("fake_probability"),
         "notes": "; ".join(r["warnings"] + ([r["error"]] if r.get("error") else [])),
@@ -47,9 +49,9 @@ tab_check, tab_scan, tab_pipe, tab_models, tab_ask, tab_log = st.tabs(
 with tab_check:
     files = st.file_uploader("Upload one or more document images", type=["png", "jpg", "jpeg", "webp"],
                              accept_multiple_files=True)
-    use_all = st.checkbox("Also score with the generate-fake-test classical models (12)", value=classical.is_trained(),
+    use_all = st.checkbox("Also score with LightGBM", value=classical.is_trained(),
                           disabled=not classical.is_trained(),
-                          help="Train them first in the Models tab." if not classical.is_trained() else None)
+                          help="Train it first in the Models tab." if not classical.is_trained() else None)
     if files and st.button("Run pipeline", key="run_upload"):
         tools.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
         paths = []
@@ -64,27 +66,23 @@ with tab_check:
         show_results(results)
         cols = st.columns(min(len(paths), 4))
         for col, p, r in zip(cols, paths, results):
-            col.image(p, caption=f"{ICON[r['decision']]}  {r.get('fake_probability', '')}")
+            col.image(p, caption=f"{r.get('document_type', '')}  {ICON[r['decision']]}  {r.get('fake_probability', '')}")
         if use_all:
-            st.subheader("All models")
+            st.subheader("ResNet50 vs LightGBM")
             rows = {}
             scored = classical.score_images(paths)
             for p, r in zip(paths, results):
                 name = Path(p).name.split("_", 1)[-1][:34]
-                cell = {"CNN (ResNet50)": f"{r['decision']} ({r.get('fake_probability')})" if r["decision"] != "error" else "error"}
+                cell = {"ResNet50": f"{r['decision']} ({r.get('fake_probability')})" if r["decision"] != "error" else "error"}
                 for model, v in scored[p].items():
-                    if model == "error":
-                        cell["classical"] = v
-                    else:
-                        cell[model] = v["label"] + ("" if v["fake_probability"] is None else f" ({v['fake_probability']})")
+                    cell["LightGBM" if model != "error" else "error"] = (
+                        v if model == "error" else v["label"] + f" ({v['fake_probability']})")
                 rows[name] = cell
-            table = pd.DataFrame(rows).T
-            st.dataframe(table, use_container_width=True)
-            st.caption("The CNN learned IDNet's real forgeries; the classical models learned the pipeline's synthetic "
-                       "tampering, so they can disagree.")
+            st.dataframe(pd.DataFrame(rows).T, use_container_width=True)
+            st.caption("Two different approaches (deep CNN on the image resized to 448x640, gradient boosting on forensic features of the full-size image), so they can disagree.")
 
 with tab_scan:
-    folder = st.text_input("Folder inside the repo", "data/GRC/fraud3_face_replacement")
+    folder = st.text_input("Folder inside the repo", "idnet_sample/fake/passport")
     n = st.number_input("max images", 1, 200, 10)
     if st.button("Scan folder", key="run_scan"):
         try:
@@ -118,29 +116,28 @@ with tab_pipe:
     st.write("existing runs:", tools.list_pipeline_runs() or "none")
 
 with tab_models:
-    st.caption("Trains every model defined in the team's train-classifier.py (generate-fake-test branch) so uploads can be "
-               "scored by all of them next to the CNN. If no pipeline run exists yet, one is run first (about 40 s).")
-    if st.button("Train / retrain classical models", key="train_models"):
-        with st.spinner("running pipeline if needed and training 12 models..."):
+    st.caption("ResNet50 (also identifies the document type) and LightGBM, both trained on the same 80% of "
+               "the 1,800 images of idnet_sample (1,200 genuine, 600 fake) and tested on the same held-out 20% (360 images). "
+               "Retrain the CNN with: cd 'deep learning algorithms' && python train_idnet.py")
+    if st.button("Train / retrain LightGBM", key="train_models"):
+        with st.spinner("extracting features and training LightGBM (about 3 minutes the first time)..."):
             try:
-                st.success(f"trained {len(tools.train_classical_models()['trained_models'])} models")
+                info = tools.train_lightgbm()
+                st.success(f"trained LightGBM: accuracy {info['accuracy']}")
             except Exception as e:
                 st.error(f"{type(e).__name__}: {e}")
-    info = classical.metadata()
-    if info:
-        st.write(f"trained {info['trained_at']} on {info['n_train']} images, held-out test {info['n_test']} images; "
-                 f"fake types learned: {', '.join(info['fake_types'])}")
-        table = pd.DataFrame(info["models"]).T[["test_accuracy", "test_precision", "test_recall", "test_f1", "test_roc_auc"]]
-        st.dataframe(table, use_container_width=True)
-        st.caption("Held-out test split of the pipeline run (30 images), synthetic fakes only. Small sample: treat as rough.")
-    else:
-        st.info("Classical models are not trained yet.")
-    st.subheader("CNN (cross-validation on real IDNet forgeries)")
-    cnn = tools.model_report()
-    if cnn:
-        st.dataframe(pd.DataFrame({k: {m: v[m] for m in ("accuracy", "precision", "recall", "f1", "roc_auc")}
-                                   for k, v in cnn.items()}).T, use_container_width=True)
-    st.caption("Different data and protocol from the table above, so the two are not directly comparable.")
+    cmp_ = tools.compare_models()
+    rows = {k: {m: v[m] for m in ("accuracy", "precision", "recall", "f1", "roc_auc")}
+            for k, v in cmp_.items() if isinstance(v, dict)}
+    if rows:
+        st.dataframe(pd.DataFrame(rows).T, use_container_width=True)
+    if not cmp_["LightGBM"]:
+        st.info("LightGBM is not trained yet.")
+    if cmp_["ResNet50"]:
+        st.write(f"ResNet50 document-type accuracy: {cmp_['ResNet50']['document_type_accuracy']}")
+        by_type = {k: v["accuracy_by_document_type"] for k, v in cmp_.items() if isinstance(v, dict)}
+        st.write("fraud accuracy by document type")
+        st.dataframe(pd.DataFrame(by_type), use_container_width=True)
 
 with tab_ask:
     st.caption("Ask things like: 'how many documents were rejected so far?' or 'how accurate is the model?'")

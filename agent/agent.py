@@ -34,7 +34,7 @@ MAX_STEPS = 5  # max tool-calling rounds in the chat graph
 SYSTEM = (
     "You assist a Verizon fraud analyst checking identity documents. A CNN classifier makes the fraud "
     "decision; you never override it and never invent scores. Use the tools to get facts, then answer "
-    "briefly. The classifier was only trained on Greek passports, so say so when results look out of scope. "
+    "briefly. The CNN also identifies the document type (passport, drivers_license, national_id); mention it. If a result warns that the type is uncertain, say the document may be out of scope. "
     "To run the data/model pipeline, call run_data_pipeline once; it does everything."
 )
 
@@ -64,7 +64,8 @@ def summarize_offline(results):
         if r["decision"] == "error":
             lines.append(f"- {os.path.basename(r['file'])}: error ({r['error']})")
         else:
-            lines.append(f"- {os.path.basename(r['file'])}: {r['decision']} (fake probability {r['fake_probability']:.2f})")
+            lines.append(f"- {os.path.basename(r['file'])}: {r['document_type']}, {r['decision']} "
+                         f"(fake probability {r['fake_probability']:.2f})")
     return "\n".join(lines)
 
 
@@ -99,8 +100,15 @@ def _route_llm(state):
 
 
 def _summarize_llm(state):
-    prompt = ("Write a 2-3 sentence summary for the analyst of these classifier results. State which "
-              "documents need action and why. Results:\n" + json.dumps(state["results"], indent=1))
+    todo = [r for r in state["results"] if r["decision"] != "approve"]
+    facts = {"total": len(state["results"]),
+             "approve": sum(r["decision"] == "approve" for r in state["results"]),
+             "manual_review": [os.path.basename(r["file"]) for r in todo if r["decision"] == "manual_review"],
+             "reject": [os.path.basename(r["file"]) for r in todo if r["decision"] == "reject"],
+             "error": [os.path.basename(r["file"]) for r in todo if r["decision"] == "error"]}
+    prompt = ("Write a 2-3 sentence summary for the analyst of these classifier results. Mention EVERY file in the "
+              "manual_review, reject and error lists, say how many were approved, and do not invent anything. "
+              "Facts:\n" + json.dumps(facts, indent=1) + "\nDetails:\n" + json.dumps(state["results"], indent=1))
     try:
         msg = _llm(state["model"], state["url"], False).invoke(
             [SystemMessage(SYSTEM), HumanMessage(prompt)])

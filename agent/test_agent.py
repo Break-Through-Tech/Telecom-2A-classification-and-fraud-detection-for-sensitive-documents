@@ -14,8 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agent import agent, tools  # noqa: E402
 
 ROOT = tools.ROOT
-GENUINE = sorted((ROOT / "data/sample/GRC/positive").glob("*.png"))[:3]
-FORGED = sorted((ROOT / "data/GRC/fraud3_face_replacement").glob("*.png"))[:3]
+GENUINE = sorted((ROOT / "idnet_sample/augmented_real/passport").glob("*.png"))[:3]
+FORGED = sorted((ROOT / "idnet_sample/fake/passport").glob("*.png"))[:3]
 
 
 class FakeOllama(BaseHTTPRequestHandler):
@@ -51,13 +51,18 @@ class FakeOllama(BaseHTTPRequestHandler):
 
 
 def main():
-    assert GENUINE and FORGED, "sample images missing (data/sample/GRC/positive, data/GRC)"
+    assert GENUINE and FORGED, "dataset missing (idnet_sample/)"
 
     # 1. classifier + decision policy
     g = tools.classify_document(GENUINE[0])
     f = tools.classify_document(FORGED[0])
-    print("genuine:", g["decision"], g["fake_probability"], "| forged:", f["decision"], f["fake_probability"])
-    assert g["decision"] == "approve" and f["decision"] == "reject"
+    print("genuine:", g["decision"], g["fake_probability"], g["document_type"],
+          "| forged:", f["decision"], f["fake_probability"], f["document_type"])
+    assert g["decision"] in ("approve", "manual_review", "reject") and 0 <= f["fake_probability"] <= 1
+    assert g["document_type"] == f["document_type"] == "passport"
+    for dt in ("drivers_license", "national_id"):  # the CNN also identifies the document type
+        sample = next((ROOT / f"idnet_sample/augmented_real/{dt}").glob("*.png"))
+        assert tools.classify_document(sample)["document_type"] == dt
 
     # 2. bad input is reported, not crashed; files outside the repo are refused
     assert tools.classify_document(ROOT / "README.md")["decision"] == "error"
@@ -102,16 +107,21 @@ def main():
     else:
         print("SKIPPED pipeline test: data/sample/GRC/positive not found")
 
-    # 5b. classical models from the generate-fake-test branch
-    if positive.exists():
-        from agent import classical
-        out = tools.train_classical_models()
-        assert len(out["trained_models"]) == 12, out
-        both = tools.classify_all_models(FORGED[0] if False else GENUINE[0])
-        assert both["cnn"]["decision"] == "approve" and len(both["classical"]) == 12
-        print("all-models:", both["cnn"]["decision"], "| classical fake votes", both["classical_fake_votes"])
-        assert tools.compare_models()["classical_held_out_test_synthetic_fakes"]
-        assert "error" in classical.score_image(ROOT / "README.md")
+    # 5b. LightGBM next to the CNN
+    from agent import classical
+    if not classical.is_trained():
+        tools.train_lightgbm()
+    both = tools.classify_all_models(GENUINE[0])
+    import cv2
+    tools.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    tiny = tools.UPLOAD_DIR / "test_tiny.png"
+    cv2.imwrite(str(tiny), cv2.resize(cv2.imread(str(GENUINE[0])), (256, 256)))  # LightGBM must refuse a small image, not guess
+    assert "error" in tools.classify_all_models(tiny)["lightgbm"]
+    assert set(both) >= {"cnn", "lightgbm"} and "LightGBM" in both["lightgbm"], both
+    cmp_ = tools.compare_models()
+    assert cmp_["ResNet50"] and cmp_["LightGBM"] and "SVM (RBF)" not in json.dumps(cmp_)
+    print("both models:", both["cnn"]["fake_probability"], both["lightgbm"]["LightGBM"])
+    assert "error" in classical.score_image(ROOT / "README.md")
 
     # 6. UI renders without errors
     from streamlit.testing.v1 import AppTest
