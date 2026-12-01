@@ -1,0 +1,54 @@
+{
+  "model": "ResNet50 (multi-task)",
+  "n_train": 1440,
+  "n_test": 360,
+  "accuracy": 0.6666666666666666,
+  "precision": 0.5,
+  "recall": 0.6333333333333333,
+  "f1": 0.5588235294117647,
+  "roc_auc": 0.7490972222222222,
+  "confusion_matrix [[TN,FP],[FN,TP]]": [
+    [
+      164,
+      76
+    ],
+    [
+      44,
+      76
+    ]
+  ],
+  "accuracy_by_document_type": {
+    "passport": 0.6666666666666666,
+    "drivers_license": 0.6666666666666666,
+    "national_id": 0.6666666666666666
+  },
+  "document_type_accuracy": 1.0,
+  "document_type_confusion": [
+    [
+      120,
+      0,
+      0
+    ],
+    [
+      0,
+      120,
+      0
+    ],
+    [
+      0,
+      0,
+      120
+    ]
+  ],
+  "document_types": [
+    "passport",
+    "drivers_license",
+    "national_id"
+  ],
+  "args": {
+    "epochs": 8,
+    "bs": 4,
+    "lr": 0.0001,
+    "name": "idnet_r50"
+  }
+}
