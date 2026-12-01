@@ -28,10 +28,8 @@ source: the idnet identity document analysis dataset on kaggle (chitreshkr/idnet
 
 local samples in this repository:
 
-- `idnet_sample/` : full-size sampled images, split into `real/` and `fake/`, then by document type (`passport`, `drivers_license`, `national_id`). passports are from the greek (grc) set, about 100 per class.
-- `idnet_sample_compressed/` : the same images re-encoded as webp to save disk space.
-- `idnet_processed/` : grayscale 256x256 versions of the compressed images.
-- `idnet_processed_manifest.csv` : one row per processed image with its path, label, and document type.
+- `idnet_sample/` : the team's dataset, full-size color png, split by document type (`passport`, `drivers_license`, `national_id`, 200 each): `real/` (raw genuine originals), `augmented_real/` (the same documents after the generator's capture simulation) and `fake/` (the augmented copies with a small localized tamper, about 0.1-1.2% of pixels). `augmented_real/` and `fake/` share file names, so each fake has a real twin. both models train on this folder.
+- the grayscale `idnet_processed/` copy (identical to the gray version of `idnet_sample/`), the webp `idnet_sample_compressed/` copy and the old `idnet_processed_manifest.csv` were removed as unused; `preprocess.py` recreates the grayscale version in a pipeline workspace. old scripts live in `archived-files/`.
 - `data/sample/` : a separate local pull made with `scripts/sample_idnet.py` (not committed). it contains genuine passport images from the `positive` folder of the grc archive.
 
 ## what has been done so far
@@ -100,13 +98,15 @@ takeaways:
 
 ## fraud detection agent (`agent/`)
 
-an automatic pipeline: upload or point at document images, the cnn (`deep learning algorithms/final_r50.pt`) scores each one, a policy turns the score into approve / manual review / reject, every result is logged, and a local ollama model writes a short explanation and answers questions about past scans. the cnn makes the decision; the llm never overrides it.
+an automatic pipeline: upload or point at document images, the cnn (`deep learning algorithms/idnet_r50.pt`) scores each one and names its document type (passport, drivers license or national id), a policy turns the score into approve / manual review / reject, every result is logged, and a local ollama model writes a short explanation and answers questions about past scans. the cnn makes the decision; the llm never overrides it.
 
-- `agent/tools.py` : tools (classify one document, scan a folder, scan history summary, model report). paths are restricted to the repo and `agent/uploads/`. policy: approve below 0.2 fake probability, reject above 0.8, otherwise manual review.
+- `agent/tools.py` : tools (classify one document, scan a folder, scan history summary, model report). paths are restricted to the repo and `agent/uploads/`. policy: approve below 0.2 fake probability, reject above 0.6, otherwise manual review.
 - `agent/pipeline.py` : runs the team's data/model pipeline (`generate-fake-2B.py` → `preprocess.py` → `extract-features-2B.py` → `train-classifier.py`) in an isolated workspace under `agent/workspaces/`, so the shared `idnet_*` folders and csvs are never overwritten. genuine images must come from a `positive` folder (the generator refuses sources it cannot verify as genuine). the agent calls it with one tool, `run_data_pipeline`; a 75-image run takes about 40 seconds.
-- `agent/classical.py` : trains every classical model defined in the team's `train-classifier.py` (extra trees, random forest, xgboost, lightgbm, decision tree, adaboost, naive bayes, logistic regression, linear and rbf svm, knn, mlp) on a pipeline run's features, saves them to `agent/models/classical/` (not committed), and scores any image with all of them using the 295 `extract-features-2B.py` team features. it runs in a subprocess because pytorch and xgboost/lightgbm crash if loaded into one process on macos.
+- `agent/classical.py` : trains lightgbm (the one classical model kept next to the cnn) on the 295 `extract-features-2B.py` features, computed from the full-size color images in `idnet_sample_main/` (the originals of `idnet_processed_main/`; that script is built for full-resolution color, and shrinking images to 256x256 grayscale dropped accuracy from 0.91 to 0.59 on the same images). same split as the cnn. saves the model to `agent/models/classical/` (not committed) and scores uploads at their own resolution. it runs in a subprocess because pytorch and lightgbm crash if loaded into one process on macos.
+- `agent/idnet_data.py` : shared dataset loader and grouped 80/20 split for both models. the cnn sees 256x256 grayscale (`idnet_processed_main/`); lightgbm sees the full-size originals (`idnet_sample_main/`).
+- `deep learning algorithms/train_idnet.py`, `predict_idnet.py` : multi-task resnet50 (fake vs genuine + document type) trained on `idnet_processed_main/`.
 - `agent/agent.py` : the agent, built with langgraph and langchain-ollama (`ChatOllama`). two graphs, shown below. the cnn always makes the decision; ollama only explains and answers questions.
-- `agent/app.py` : streamlit ui with tabs for uploading documents (scored by the cnn and, optionally, all 12 classical models), scanning a folder, running the data pipeline, training and comparing models, asking the agent, and history.
+- `agent/app.py` : streamlit ui with tabs for uploading documents (scored by the cnn and, optionally, lightgbm), scanning a folder, running the data pipeline, training and comparing models, asking the agent, and history.
 - `agent/test_agent.py` : smoke tests (decisions, bad input, path restriction, tool-calling loop against a fake ollama server, ui render).
 
 agent graphs (print them with `python -m agent.agent graph`):
@@ -139,14 +139,23 @@ run it:
 brew install ollama libomp && ollama serve  # separate terminal (libomp is needed by xgboost on macos)
 ollama pull llama3.1:8b                     # or set OLLAMA_MODEL to another tool-calling model
 pip install -r requirements.txt
-python train_cnn.py --arch resnet50 --final --name final_r50   # from "deep learning algorithms/", creates the weights
+python train_idnet.py   # from "deep learning algorithms/", trains the resnet50 (about 6 min on apple silicon)
 streamlit run agent/app.py                  # from the repo root
 python agent/test_agent.py                  # smoke tests
 ```
 
-the classical models learn the pipeline's synthetic tampering (rotation, partial blur, copy-move, splice, text edits), while the cnn learned idnet's real forgeries, so they disagree: in a 15-image demo the classical models flagged the team's synthetic fakes (11-12 of 12 models) but mostly missed real idnet forgeries (2-4 of 12), and the cnn did the opposite. their held-out scores (30 images) are not comparable to the cnn's cross-validation numbers.
+## models trained on idnet_processed_main (1,800 images: 300 real + 300 fake per document type)
 
-limits: a small local model (llama3.1:8b) was unreliable at multi-step tool use, so the pipeline is exposed as a single one-call tool. the classifier was trained on 75 genuine and 75 forged greek passports, so other document types or countries are out of scope and the ui warns when an image is not 1136x803. the smoke tests use a fake ollama server, so they check the plumbing, not the quality of a real llm.
+`idnet_processed_main/` is the `idnet_processed/` folder from the main branch (256x256 grayscale webp). every fake has a real twin with the same file name, so the split is grouped by document: 1,440 images train, 360 are held out (stratified by label and document type). same split for both models.
+
+| model | accuracy | precision | recall | f1 | roc auc |
+|---|---|---|---|---|---|
+| resnet50 (multi-task) | 0.864 | 0.992 | 0.733 | 0.843 | 0.922 |
+| lightgbm (295 forensic features, full-size images) | 0.950 | 0.977 | 0.922 | 0.949 | 0.989 |
+
+the resnet50 also identifies the document type: 100% on the held-out images (passport, drivers license, national id). lightgbm is the more accurate fraud detector here, and across all 12 classical models from `train-classifier.py` the tree ensembles (lightgbm, extra trees, random forest, xgboost) all reach about 0.95 accuracy on the same split. lightgbm must be given full-size images: an earlier version fed it 256x256 grayscale copies and it flagged every full-size genuine image as fake. the cnn only uses the 256x256 grayscale version. caveats: one 20% split, not cross-validation; the three document types each come from one template (grc, wv, rus), so this does not show generalization to other countries; at the 0.2/0.6 policy thresholds about half of all documents land in manual review (the cnn scores most genuine documents 0.2-0.3, and about a quarter of fakes score the same, so no approve cutoff separates them). the decision policy still uses the cnn.
+
+limits: a small local model (llama3.1:8b) was unreliable at multi-step tool use, so the pipeline is exposed as a single one-call tool. the models only know the three document templates above, so other documents or countries are out of scope; the agent warns when the document-type confidence is below 70%. the smoke tests use a fake ollama server, so they check the plumbing, not the quality of a real llm.
 
 ## repository layout
 
