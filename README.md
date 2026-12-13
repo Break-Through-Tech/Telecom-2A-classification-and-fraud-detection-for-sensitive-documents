@@ -6,9 +6,9 @@ classification and fraud detection for sensitive identity documents (telecom-2a)
 
 | name | github handle | contribution |
 |------|---------------|--------------|
-| margaret cartee | @margaret-ca | feature extraction, synthetic fraud generation, model testing |
-| abdullah suleman | @abdullahsulem | data collection, exploratory data analysis, dataset documentation |
-| aarav rajeev gupta | @A-Arav0307 | data preprocessing, feature engineering, agent pipeline |
+| margaret cartee | [@margaret-ca](https://github.com/margaret-ca) | feature extraction, synthetic fraud generation, model testing |
+| abdullah suleman | [@abdullahsulem](https://github.com/abdullahsulem) | data collection, exploratory data analysis, dataset documentation |
+| aarav rajeev gupta | [@A-Arav0307](https://github.com/A-Arav0307) | data preprocessing, feature engineering, agent pipeline |
 
 ## project overview
 
@@ -56,13 +56,9 @@ sources are assigned to development/test partitions before edits are created. an
 
 ### data exploration
 
-![class and document counts in the reported experiment](docs/images/dataset_balance.png)
-
 each category has 200 genuine and 200 fake examples, so class/category counts are balanced. however, each category comes from one configured country/state source, which limits what we can conclude about unfamiliar templates.
 
-![tampering counts in development and held-out test data](docs/images/tamper_distribution.png)
-
-each method has 96 development fakes and 24 test fakes. this makes differences in recall easier to compare, but one missed test image changes a method's recall by about 4.2 percentage points. these plots use reported experiment counts, not a new audit of the current dataset.
+each method has 96 development fakes and 24 test fakes. this makes differences in recall easier to compare, but one missed test image changes a method's recall by about 4.2 percentage points. these counts describe the reported experiment, not a new audit of the current dataset.
 
 ## what has been done so far
 
@@ -110,7 +106,10 @@ held-out lightgbm results, using the default 0.50 binary cutoff:
 |---:|---:|---:|---:|---:|
 | 0.946 | 0.942 | 0.950 | 0.946 | 0.993 |
 
-![held-out lightgbm confusion matrix](docs/images/lightgbm_confusion_matrix.png)
+| actual class | predicted genuine | predicted fake |
+|---|---:|---:|
+| genuine | 113 | 7 |
+| fake | 6 | 114 |
 
 227 of 240 predictions were correct: 113 genuine and 114 fake images. seven genuine images were flagged, and six fakes were missed.
 
@@ -242,7 +241,6 @@ these are historical results from a different setup, not a direct comparison wit
 - `agent/`, `deep learning algorithms/` : earlier and parallel teammate workflows
 - `scripts/sample_idnet.py` : streaming sampler for the kaggle archive
 - `exploration.ipynb`, `preprocessing_pipeline.ipynb` : notebooks
-- `docs/` : annotated figures and the script that recreates them
 - `requirements.txt` : python dependencies
 
 ## setup
@@ -252,12 +250,6 @@ run commands from the repo root. these examples use windows powershell.
 ```powershell
 git clone https://github.com/Break-Through-Tech/Telecom-2A-classification-and-fraud-detection-for-sensitive-documents.git
 cd Telecom-2A-classification-and-fraud-detection-for-sensitive-documents
-```
-
-if the current app has not yet merged into `main`, switch to `chore/repo-cleanup` before installing dependencies:
-
-```powershell
-git switch chore/repo-cleanup
 ```
 
 ```powershell
@@ -327,14 +319,13 @@ python -m doc_review_agent.train_document_type
 
 the exporter fits development rows only and verifies feature parity. the separate document-type head uses development genuine images. exports refuse to overwrite existing model files.
 
-optional diagnostics and documentation figures:
+optional threshold diagnostics:
 
 ```powershell
 python -m doc_review_agent.calibrate_thresholds --features-file idnet_features.csv
-python docs/generate_readme_figures.py
 ```
 
-threshold selection uses development folds, not test sources; it does not calibrate probability scores or replace the saved inference model. the current manual policy bypasses its saved reports. the figure script uses reported aggregate results, not new training or evaluation.
+threshold selection uses development folds, not test sources; it does not calibrate probability scores or replace the saved inference model. the current manual policy bypasses its saved reports.
 
 ## what worked and what we learned
 
