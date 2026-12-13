@@ -348,7 +348,3 @@ threshold selection uses development folds, not test sources; it does not calibr
 ## acknowledgments
 
 thank you to our verizon challenge advisor, dhananjaya (dj) ramachandra; our coaches, srihari kamath and hrushikesh shetty; and break through tech ai studio for their guidance and support. we also acknowledge the idnet dataset creators and the open-source tools used in this project.
-
-## license
-
-no project license has been specified in a `LICENSE` file. the team should choose and add an approved license if the project is intended to be open source. dataset, pretrained-weight, and dependency terms apply separately; this readme does not grant permission to reuse them.
