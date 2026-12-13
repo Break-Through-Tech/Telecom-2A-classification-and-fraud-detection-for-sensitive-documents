@@ -10,3 +10,64 @@ agent/runs/
 agent/workspaces/
 agent/models/
 deep learning algorithms/*.ckpt
+
+# BEGIN IDNet local-output cleanup rules
+# Local datasets: keep working copies; does not affect already tracked files.
+/data/files-archive
+/data/files-archive.file
+/idnet_raw/
+/idnet_sample/
+/idnet_processed/
+/idnet_sample_compressed/
+# Reproducibility artifacts: preserve exact copies outside Git before deleting.
+/idnet_features*.csv
+/sample_manifest.csv
+/generated_manifest.csv
+/lossless_manifest.csv
+/idnet_processed_manifest.csv
+/archived-files/*.csv
+/archived-files/original-features/*.csv
+/original-features/
+# Environments and caches
+.venv/
+.venv-*/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+# Local credentials and machine files
+.env
+.env.*
+!.env.example
+kaggle.json
+desktop.ini
+Thumbs.db
+.DS_Store
+# Trained weights: keep locally, distribute with version/checksum instructions.
+*.pt
+*.pth
+*.ckpt
+*.joblib
+*.pkl
+*.onnx
+# New application runtime files. Keep source, policy.py, and tests tracked.
+/doc_review_agent/uploads/
+/doc_review_agent/runs/
+/doc_review_agent/code_backups/
+/doc_review_agent/patch_backups/
+/doc_review_agent/calibration_runs/
+/lightgbm_agent/uploads/
+/lightgbm_agent/runs/
+/agent/uploads/
+/agent/runs/
+/agent/workspaces/
+/agent/models/
+/id_review_app/review_queue/
+# Repeated plots/audits; commit selected figures under results/ instead.
+/feature_importance_plots/
+/threshold_results/
+/repo_audit/
+# END IDNet local-output cleanup rules
+
+/doc_review_agent/models/
+/doc_review_agent/policy.py.backup-*

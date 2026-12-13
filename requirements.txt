@@ -19,3 +19,5 @@ stream-unzip
 streamlit
 langgraph
 langchain-ollama
+langgraph
+langchain-core
